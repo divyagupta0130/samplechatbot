@@ -17,7 +17,7 @@ const topics = [
 
 const fallback = "Sorry, I don't have an answer for that in this demo."
 
-// Picks a stored answer by looking for keywords. No AI involved.
+// Backup if the AI can't be reached: picks a stored answer by keyword.
 function findReply(text, faqs) {
   const lower = text.toLowerCase()
   const exact = faqs.find((faq) => faq.question.toLowerCase() === lower)
@@ -28,6 +28,9 @@ function findReply(text, faqs) {
     words && faqs.find((faq) => words.some((word) => faq.question.toLowerCase().includes(word)))
   return match ? match.answer : fallback
 }
+
+// How many questions one browser tab may send.
+const MAX_MESSAGES = 4
 
 export default function App() {
   const [messages, setMessages] = useState([
@@ -63,15 +66,38 @@ export default function App() {
     loadFaqs()
   }, [])
 
-  function send(text) {
+  const [isTyping, setIsTyping] = useState(false)
+
+  // Kept in sessionStorage so refreshing the page doesn't reset the count.
+  const [sent, setSent] = useState(() => Number(sessionStorage.getItem('sent')) || 0)
+  const remaining = Math.max(MAX_MESSAGES - sent, 0)
+
+  async function send(text) {
     const clean = text.trim()
-    if (!clean) return
-    setMessages((old) => [
-      ...old,
-      { from: 'user', text: clean },
-      { from: 'bot', text: findReply(clean, faqs) },
-    ])
+    if (!clean || isTyping || remaining === 0) return
+    setSent(sent + 1)
+    sessionStorage.setItem('sent', sent + 1)
+    setMessages((old) => [...old, { from: 'user', text: clean }])
     setDraft('')
+    setIsTyping(true)
+
+    let reply
+    try {
+      // Our own server function (api/chat.js) talks to the AI.
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: clean }),
+      })
+      if (!response.ok) throw new Error('AI request failed')
+      reply = (await response.json()).reply
+      if (!reply) throw new Error('Empty reply')
+    } catch {
+      reply = `AI is unavailable, so here is a basic reply: ${findReply(clean, faqs)}`
+    }
+
+    setMessages((old) => [...old, { from: 'bot', text: reply }])
+    setIsTyping(false)
   }
 
   function handleSubmit(event) {
@@ -95,7 +121,7 @@ export default function App() {
             <article className="card" key={faq.id}>
               <h3>{faq.question}</h3>
               <p>{faq.answer}</p>
-              <button type="button" onClick={() => send(faq.question)}>
+              <button type="button" disabled={isTyping || remaining === 0} onClick={() => send(faq.question)}>
                 Ask in chat
               </button>
             </article>
@@ -106,22 +132,33 @@ export default function App() {
 
       <section className="chat">
         <h2>Chat with Sahayak</h2>
+        <p className="source">
+          Replies are AI-generated and may be wrong. Please don't type personal information.
+        </p>
         <div className="messages" aria-live="polite">
           {messages.map((message, index) => (
             <p className={`message ${message.from}`} key={index}>
               {message.text}
             </p>
           ))}
+          {isTyping && <p className="message bot">Typing...</p>}
         </div>
         <form onSubmit={handleSubmit}>
           <input
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="Type your message"
+            placeholder={remaining ? 'Type your message' : 'Message limit reached'}
+            disabled={remaining === 0}
             aria-label="Your message"
+            maxLength={300}
           />
-          <button type="submit">Send</button>
+          <button type="submit" disabled={isTyping || remaining === 0}>Send</button>
         </form>
+        <p className="source">
+          {remaining
+            ? `${remaining} of ${MAX_MESSAGES} messages left.`
+            : `You have used all ${MAX_MESSAGES} messages for this demo.`}
+        </p>
       </section>
     </main>
   )
